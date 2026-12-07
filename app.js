@@ -7,9 +7,14 @@ const SYNC_DEFAULTS = {
   url: 'https://delprygcvapmmgswxjos.supabase.co',
   key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRlbHByeWdjdmFwbW1nc3d4am9zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk2MzczNDksImV4cCI6MjEwNTIxMzM0OX0.dK6OoZEA0eK1HSeH8geiZvj31IEWtgg2ePjXV8uAI3U'
 };
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 // Buy 3 get 1 free on 50ml bottles, any mix of scents. Toggle in Settings > Selling.
-const PROMO = { size: '50ml', buy: 3, free: 1, label: 'Buy 3 get 1 free' };
+// Two promos, one per sale (the POS picks whichever saves the customer more). Only 50ml and the Discovery Set count as "buy".
+const PROMO = {
+  qualifies: ['Extrait de Parfum', 'Discovery Set'],
+  a: { buy: 2, freeCategory: '10ml Preview', label: 'Buy 2 get a 10ml free', short: 'Promo 2+10ml' },
+  b: { buy: 3, freeCategory: 'Extrait de Parfum', label: 'Buy 3 get a 50ml free', short: 'Promo 3+1' },
+};
 
 const $ = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
@@ -554,25 +559,60 @@ function lineTotal(l) {
 function promoOn() {
   return db.prefs.promo !== false;
 }
-function promoEligibleCount() {
-  return cart.reduce((s, l) => s + (l.size === PROMO.size ? l.qty : 0), 0);
+function lineCategory(l) {
+  const p = getProduct(l.pid);
+  return p ? p.category || '' : '';
 }
-// Per cart line: how many units are free and what they're worth. Cheapest bottles go free first.
-function cartPromo() {
+// Qualifying units (50ml + Discovery Set) and the free-item candidates in the cart.
+function promoCounts() {
+  const c = { qualify: 0, fifty: 0, ten: 0 };
+  cart.forEach((l) => {
+    const cat = lineCategory(l);
+    if (PROMO.qualifies.includes(cat)) c.qualify += l.qty;
+    if (cat === PROMO.b.freeCategory) c.fifty += l.qty;
+    if (cat === PROMO.a.freeCategory) c.ten += l.qty;
+  });
+  return c;
+}
+// Make `count` units of `category` free, cheapest first. Returns per-line {free, amount}.
+function promoFreeLines(category, count) {
   const lines = cart.map(() => ({ free: 0, amount: 0 }));
-  if (!promoOn()) return lines;
   const units = [];
   cart.forEach((l, i) => {
-    if (l.size !== PROMO.size || !l.qty) return;
+    if (lineCategory(l) !== category || !l.qty) return;
     const unit = Math.round(lineTotal(l) / l.qty);
     for (let k = 0; k < l.qty; k++) units.push({ i: i, unit: unit });
   });
-  const freeCount = Math.floor(units.length / (PROMO.buy + PROMO.free)) * PROMO.free;
-  units.sort((a, b) => a.unit - b.unit).slice(0, freeCount).forEach((u) => {
+  units.sort((x, y) => x.unit - y.unit).slice(0, count).forEach((u) => {
     lines[u.i].free += 1;
     lines[u.i].amount += u.unit;
   });
   return lines;
+}
+// One promo per sale: work out both and keep whichever saves the customer more.
+// A: every 2 qualifying items -> 1 free 10ml Preview.  B: every 3 qualifying + 1 more 50ml -> that 50ml free.
+function cartPromo() {
+  const none = cart.map(() => ({ free: 0, amount: 0 }));
+  none.label = '';
+  if (!promoOn()) return none;
+  const c = promoCounts();
+  const a = promoFreeLines(PROMO.a.freeCategory, Math.min(Math.floor(c.qualify / PROMO.a.buy), c.ten));
+  const b = promoFreeLines(PROMO.b.freeCategory, Math.min(Math.floor(c.qualify / (PROMO.b.buy + 1)), c.fifty));
+  const total = (lines) => lines.reduce((s, x) => s + x.amount, 0);
+  if (!total(a) && !total(b)) return none;
+  const best = total(b) >= total(a) ? b : a;
+  const promo = best === b ? PROMO.b : PROMO.a;
+  best.label = promo.label;
+  best.short = promo.short;
+  return best;
+}
+// The next item that would unlock (more of) a promo, for the cart hint.
+function promoHint(promo) {
+  if (!promoOn()) return '';
+  const c = promoCounts();
+  if (promo.label !== PROMO.b.label && c.qualify >= PROMO.b.buy && c.qualify % (PROMO.b.buy + 1) === PROMO.b.buy) return 'Add a 50ml, it\'s free (' + PROMO.b.label + ')';
+  if (promo.label !== PROMO.b.label && Math.floor(c.qualify / PROMO.a.buy) > c.ten) return 'Add a 10ml Preview, it\'s free (' + PROMO.a.label + ')';
+  return '';
 }
 function promoDiscountValue() {
   return cartPromo().reduce((s, x) => s + x.amount, 0);
@@ -956,7 +996,7 @@ function renderCart() {
   const od = orderDiscountValue();
   const promoAmt = promo.reduce((s, x) => s + x.amount, 0);
   const promoFree = promo.reduce((s, x) => s + x.free, 0);
-  const promoNext = promoOn() && promoEligibleCount() % (PROMO.buy + PROMO.free) === PROMO.buy;
+  const promoNext = promoHint(promo);
   $('#cart-discount-row').innerHTML = '<button type="button" class="row tappable" id="discount-row-btn">' +
     '<div class="row-icon"><svg class="ico"><use href="#i-tag"/></svg></div>' +
     '<div class="row-main"><div class="row-title">Order discount</div>' +
@@ -968,8 +1008,8 @@ function renderCart() {
   $('#cart-summary').innerHTML =
     '<div class="row"><div class="row-main"><div class="row-title">Subtotal</div></div><div class="row-value num">' + rp(cartSubtotal()) + '</div></div>' +
     (cartItemDiscounts() ? '<div class="row"><div class="row-main"><div class="row-title">Item discounts</div></div><div class="row-value num" style="color:var(--red)">−' + rp(cartItemDiscounts()) + '</div></div>' : '') +
-    (promoAmt ? '<div class="row"><div class="row-main"><div class="row-title">' + PROMO.label + '</div><div class="row-sub">' + PROMO.size + ' · ' + promoFree + ' free</div></div><div class="row-value num" style="color:var(--green)">−' + rp(promoAmt) + '</div></div>' : '') +
-    (promoNext ? '<div class="row"><div class="row-main"><div class="row-title" style="color:var(--green)">Add 1 more ' + PROMO.size + ', it\'s free</div><div class="row-sub">' + PROMO.label + '</div></div></div>' : '') +
+    (promoAmt ? '<div class="row"><div class="row-main"><div class="row-title">' + esc(promo.label) + '</div><div class="row-sub">' + promoFree + ' free · one promo per sale</div></div><div class="row-value num" style="color:var(--green)">−' + rp(promoAmt) + '</div></div>' : '') +
+    (promoNext ? '<div class="row"><div class="row-main"><div class="row-title" style="color:var(--green)">' + esc(promoNext) + '</div></div></div>' : '') +
     (od ?'<div class="row"><div class="row-main"><div class="row-title">Order discount</div></div><div class="row-value num" style="color:var(--red)">−' + rp(od) + '</div></div>' : '') +
     '<div class="row"><div class="row-main"><div class="row-title" style="font-weight:700;font-size:19px">Total</div></div><div class="row-value strong num" style="font-size:22px;letter-spacing:-0.02em">' + rp(cartTotal()) + '</div></div>';
 
@@ -1244,6 +1284,8 @@ function completeSale(method, received) {
     subtotal: subtotal,
     itemDiscount: itemDisc + promoDisc,
     promoDiscount: promoDisc,
+    promoLabel: promoDisc ? promo.label : '',
+    promoShort: promoDisc ? promo.short : '',
     orderDiscount: orderDisc,
     orderDiscountRaw: cart.discount || null,
     total: total,
@@ -1325,7 +1367,7 @@ function receiptHtml(sale) {
     '<hr class="receipt-hr">' +
     '<div class="receipt-line"><span>Subtotal</span><span class="amt">' + rp(sale.subtotal) + '</span></div>' +
     (sale.itemDiscount - (sale.promoDiscount || 0) ? '<div class="receipt-line"><span>Item discounts</span><span class="amt">−' + rp(sale.itemDiscount - (sale.promoDiscount || 0)) + '</span></div>' : '') +
-    (sale.promoDiscount ? '<div class="receipt-line"><span>' + PROMO.label + '</span><span class="amt">−' + rp(sale.promoDiscount) + '</span></div>' : '') +
+    (sale.promoDiscount ? '<div class="receipt-line"><span>' + esc(sale.promoLabel || 'Buy 3 get 1 free') + '</span><span class="amt">−' + rp(sale.promoDiscount) + '</span></div>' : '') +
     (sale.orderDiscount ? '<div class="receipt-line"><span>Order discount</span><span class="amt">−' + rp(sale.orderDiscount) + '</span></div>' : '') +
     '<div class="receipt-line total"><span>Total</span><span class="amt">' + rp(sale.total) + '</span></div>' +
     '<div class="receipt-line"><span>' + payLabel(sale.method) + '</span><span class="amt">' + rp(sale.received) + '</span></div>' +
@@ -1408,13 +1450,13 @@ function receiptText(sale, width) {
     wrapText(it.name, w).forEach((l) => out.push(l));
     if (variant) out.push('  ' + variant);
     out.push(lr('  ' + it.qty + ' x ' + rp(it.price), rp(it.total), w));
-    if (it.free) out.push(lr('  ' + it.free + ' free (3+1)', '-' + rp(it.promo || 0), w));
+    if (it.free) out.push(lr('  ' + it.free + ' free', '-' + rp(it.promo || 0), w));
     if ((it.disc || 0) - (it.promo || 0)) out.push(lr('  item disc', '-' + rp(it.disc - (it.promo || 0)), w));
   });
   out.push('-'.repeat(w));
   out.push(lr('Subtotal', rp(sale.subtotal), w));
   if (sale.itemDiscount - (sale.promoDiscount || 0)) out.push(lr('Item disc', '-' + rp(sale.itemDiscount - (sale.promoDiscount || 0)), w));
-  if (sale.promoDiscount) out.push(lr('Promo 3+1', '-' + rp(sale.promoDiscount), w));
+  if (sale.promoDiscount) out.push(lr(sale.promoShort || 'Promo 3+1', '-' + rp(sale.promoDiscount), w));
   if (sale.orderDiscount) out.push(lr('Order disc', '-' + rp(sale.orderDiscount), w));
   out.push(lr('TOTAL', rp(sale.total), w));
   out.push(lr(payLabel(sale.method), rp(sale.received), w));
@@ -1810,6 +1852,15 @@ function refreshCatalogImages() {
   if (!ver || Number(db.catalogVersion || 0) === ver) return false;
   const list = window.SEMU_CATALOG;
   let touched = 0;
+  // Products added to the catalog after this phone was set up ("since" = catalog version they arrived in).
+  const seenVer = Number(db.catalogVersion || 0);
+  const fresh = catalogProducts() || [];
+  (Array.isArray(list) ? list : []).forEach((sp, i) => {
+    if (Number(sp.since || 0) > seenVer && !db.products.some((x) => x.id === sp.id) && fresh[i]) {
+      db.products.push(Object.assign(fresh[i], { dirty: true, updatedAt: new Date().toISOString() }));
+      touched += 1;
+    }
+  });
   if (Array.isArray(list)) {
     list.forEach((sp) => {
       const p = db.products.find((x) => x.id === sp.id);
@@ -2058,7 +2109,7 @@ function renderSettings() {
     '</div>';
 
   const selling = $('#selling-list', body);
-  selling.appendChild(toggleRow(PROMO.label + ' (' + PROMO.size + ')', promoOn(), (v) => { db.prefs.promo = v; save(); renderCart(); }, 'Every 4th ' + PROMO.size + ' bottle in a sale is free, any mix of scents'));
+  selling.appendChild(toggleRow('Promos: buy 2 get a 10ml, buy 3 get a 50ml', promoOn(), (v) => { db.prefs.promo = v; save(); renderCart(); }, 'One promo per sale, the better one for the customer. 50ml and Discovery Set count as buy.'));
   selling.appendChild(toggleRow('Sell below zero stock', db.prefs.allowNegativeStock, (v) => { db.prefs.allowNegativeStock = v; save(); renderGrid(); }, 'Allow selling items that show 0 stock'));
   selling.appendChild(stepperRow('Low stock alert', db.prefs.lowStock, 0, 20, (v) => { db.prefs.lowStock = v; save(); renderGrid(); }, 'Highlight products with this much stock or less'));
 
