@@ -7,13 +7,13 @@ const SYNC_DEFAULTS = {
   url: 'https://delprygcvapmmgswxjos.supabase.co',
   key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRlbHByeWdjdmFwbW1nc3d4am9zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk2MzczNDksImV4cCI6MjEwNTIxMzM0OX0.dK6OoZEA0eK1HSeH8geiZvj31IEWtgg2ePjXV8uAI3U'
 };
-const VERSION = '1.2.1';
+const VERSION = '1.3.0';
 // Buy 3 get 1 free on 50ml bottles, any mix of scents. Toggle in Settings > Selling.
 // Two promos, one per sale (the POS picks whichever saves the customer more). Only 50ml and the Discovery Set count as "buy".
+// Each scent is one product with a 50ml and a 10ml size; the promos go by the size picked.
 const PROMO = {
-  qualifies: ['Extrait de Parfum', 'Discovery Set'],
-  a: { buy: 2, freeCategory: '10ml Preview', label: 'Buy 2 get a 10ml free', short: 'Promo 2+10ml' },
-  b: { buy: 3, freeCategory: 'Extrait de Parfum', label: 'Buy 3 get a 50ml free', short: 'Promo 3+1' },
+  a: { buy: 2, free: 'ten', label: 'Buy 2 get a 10ml free', short: 'Promo 2+10ml' },
+  b: { buy: 3, free: 'fifty', label: 'Buy 3 get a 50ml free', short: 'Promo 3+1' },
 };
 
 const $ = (sel, root) => (root || document).querySelector(sel);
@@ -138,6 +138,7 @@ function sizeRank(size) {
   const s = String(size || '').trim().toUpperCase();
   const i = SIZE_ORDER.indexOf(s);
   if (i >= 0) return i;
+  if (s === '50ML') return 98; // the full bottle first, so it is the size picked by default
   const n = parseFloat(s);
   if (!isNaN(n) && String(n) === s.replace(/[^\d.]/g, '')) return 100 + n;
   return 500;
@@ -563,23 +564,31 @@ function lineCategory(l) {
   const p = getProduct(l.pid);
   return p ? p.category || '' : '';
 }
+// 'fifty' = a 50ml bottle, 'ten' = a 10ml, 'set' = Discovery Set, '' = anything else.
+function lineKind(l) {
+  const cat = lineCategory(l);
+  if (cat === 'Discovery Set') return 'set';
+  if (cat === '10ml Preview') return 'ten';
+  if (cat === 'Extrait de Parfum') return l.size === '10ml' ? 'ten' : 'fifty';
+  return '';
+}
 // Qualifying units (50ml + Discovery Set) and the free-item candidates in the cart.
 function promoCounts() {
   const c = { qualify: 0, fifty: 0, ten: 0 };
   cart.forEach((l) => {
-    const cat = lineCategory(l);
-    if (PROMO.qualifies.includes(cat)) c.qualify += l.qty;
-    if (cat === PROMO.b.freeCategory) c.fifty += l.qty;
-    if (cat === PROMO.a.freeCategory) c.ten += l.qty;
+    const kind = lineKind(l);
+    if (kind === 'fifty' || kind === 'set') c.qualify += l.qty;
+    if (kind === 'fifty') c.fifty += l.qty;
+    if (kind === 'ten') c.ten += l.qty;
   });
   return c;
 }
-// Make `count` units of `category` free, cheapest first. Returns per-line {free, amount}.
-function promoFreeLines(category, count) {
+// Make `count` units of `kind` free, cheapest first. Returns per-line {free, amount}.
+function promoFreeLines(kind, count) {
   const lines = cart.map(() => ({ free: 0, amount: 0 }));
   const units = [];
   cart.forEach((l, i) => {
-    if (lineCategory(l) !== category || !l.qty) return;
+    if (lineKind(l) !== kind || !l.qty) return;
     const unit = Math.round(lineTotal(l) / l.qty);
     for (let k = 0; k < l.qty; k++) units.push({ i: i, unit: unit });
   });
@@ -590,14 +599,14 @@ function promoFreeLines(category, count) {
   return lines;
 }
 // One promo per sale: work out both and keep whichever saves the customer more.
-// A: every 2 qualifying items -> 1 free 10ml Preview.  B: every 3 qualifying + 1 more 50ml -> that 50ml free.
+// A: every 2 qualifying items -> 1 free 10ml.  B: every 3 qualifying + 1 more 50ml -> that 50ml free.
 function cartPromo() {
   const none = cart.map(() => ({ free: 0, amount: 0 }));
   none.label = '';
   if (!promoOn()) return none;
   const c = promoCounts();
-  const a = promoFreeLines(PROMO.a.freeCategory, Math.min(Math.floor(c.qualify / PROMO.a.buy), c.ten));
-  const b = promoFreeLines(PROMO.b.freeCategory, Math.min(Math.floor(c.qualify / (PROMO.b.buy + 1)), c.fifty));
+  const a = promoFreeLines(PROMO.a.free, Math.min(Math.floor(c.qualify / PROMO.a.buy), c.ten));
+  const b = promoFreeLines(PROMO.b.free, Math.min(Math.floor(c.qualify / (PROMO.b.buy + 1)), c.fifty));
   const total = (lines) => lines.reduce((s, x) => s + x.amount, 0);
   if (!total(a) && !total(b)) return none;
   const best = total(b) >= total(a) ? b : a;
@@ -611,7 +620,7 @@ function promoHint(promo) {
   if (!promoOn()) return '';
   const c = promoCounts();
   if (promo.label !== PROMO.b.label && c.qualify >= PROMO.b.buy && c.qualify % (PROMO.b.buy + 1) === PROMO.b.buy) return 'Add a 50ml, it\'s free (' + PROMO.b.label + ')';
-  if (promo.label !== PROMO.b.label && Math.floor(c.qualify / PROMO.a.buy) > c.ten) return 'Add a 10ml Preview, it\'s free (' + PROMO.a.label + ')';
+  if (promo.label !== PROMO.b.label && Math.floor(c.qualify / PROMO.a.buy) > c.ten) return 'Add a 10ml, it\'s free (' + PROMO.a.label + ')';
   return '';
 }
 function promoDiscountValue() {
@@ -3635,9 +3644,45 @@ function dropForeignProducts() {
   save(true);
 }
 
+// 1.3.0: the four "<scent> 10ml Preview" products become a 10ml size of the scent itself.
+// The new size keeps the stock still left on the old product, and the old product is removed everywhere.
+const PREVIEW_MERGE = {
+  'at-my-mercy-10ml-preview': 'at-my-mercy-extrait-de-parfum-50ml',
+  'if-a-tree-falls-10ml-preview': 'if-a-tree-falls-extrait-de-parfum-50ml',
+  'personal-space-10ml-preview': 'personal-space-extrait-de-parfum-50ml',
+  'space-between-words-10ml-preview': 'space-between-words-extrait-de-parfum-50ml',
+};
+function mergePreviewProducts() {
+  let changed = 0;
+  const now = new Date().toISOString();
+  Object.keys(PREVIEW_MERGE).forEach((oldId) => {
+    const target = db.products.find((p) => p.id === PREVIEW_MERGE[oldId]);
+    const old = db.products.find((p) => p.id === oldId);
+    if (!target) return;
+    if (!target.variants.some((v) => v.size === '10ml')) {
+      const ov = old && old.variants[0];
+      const left = ov ? Math.max(0, availableStock(old, ov)) : 10;
+      target.variants.push({ id: target.id + '--10ml', color: '', size: '10ml', stock: left, price: (ov && variantPrice(old, ov)) || 159000 });
+      target.dirty = true;
+      target.updatedAt = now;
+      changed += 1;
+    }
+    if (old) {
+      db.products = db.products.filter((p) => p.id !== oldId);
+      changed += 1;
+    }
+    if (!(db.deletedProducts || []).some((t) => t.id === oldId)) {
+      db.deletedProducts = (db.deletedProducts || []).concat([{ id: oldId, at: Date.now() }]);
+      changed += 1;
+    }
+  });
+  if (changed) { invalidateStock(); save(true); }
+}
+
 function init() {
   const had = load();
   if (had) dropForeignProducts();
+  if (had) mergePreviewProducts();
   if (APP_MODE === 'demo' && !had) { db = demoSeed(); save(true); }
   if (APP_MODE === 'live' && !had) {
     const seeded = catalogProducts();
