@@ -7,7 +7,7 @@ const SYNC_DEFAULTS = {
   url: 'https://delprygcvapmmgswxjos.supabase.co',
   key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRlbHByeWdjdmFwbW1nc3d4am9zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk2MzczNDksImV4cCI6MjEwNTIxMzM0OX0.dK6OoZEA0eK1HSeH8geiZvj31IEWtgg2ePjXV8uAI3U'
 };
-const VERSION = '1.2.0';
+const VERSION = '1.2.1';
 // Buy 3 get 1 free on 50ml bottles, any mix of scents. Toggle in Settings > Selling.
 // Two promos, one per sale (the POS picks whichever saves the customer more). Only 50ml and the Discovery Set count as "buy".
 const PROMO = {
@@ -3622,8 +3622,22 @@ function registerSW() {
   });
 }
 
+// Nomadstudio products that a Nomadstudio phone uploaded under SEMU's sync code (USS, Nov 2026).
+// Remove them once from this device and remember them as deleted, so a sync never brings them back.
+const FOREIGN_PRODUCT_IDS = ["beskap-snap-double-pocket-jacket", "blade-shirt", "crisp-boxy-double-zipper-jacket", "distressed-knit-sweater", "double-pocket-fireman-clasp-coach-jacket", "heavyweight-metal-plate-boxy-t-shirt", "hue-spray-t-shirt", "lipit-clean-baggy-pants", "mandarin-boxy-oversized-t-shirt", "metal-logo-cardigan", "metal-logo-long-trousers", "metal-logo-trousers", "metal-plate-work-blazer", "raw-denim-jacket", "ribstop-boxy-double-zipper-jacket", "shanghai-chinese-double-pocket-jacket", "slacks-short-trousers", "slub-relaxed-fit-long-sleeve", "slub-relaxed-fit-t-shirt", "tuck-metal-plate-shirt", "waffle-relaxed-fit-henley-long-sleeve", "windbreaker-boxy-oversized-jacket", "zig-zag-denim-boxy-jacket"];
+function dropForeignProducts() {
+  const gone = db.products.filter((p) => FOREIGN_PRODUCT_IDS.indexOf(p.id) >= 0);
+  const known = (db.deletedProducts || []).map((t) => t.id);
+  const add = FOREIGN_PRODUCT_IDS.filter((id) => known.indexOf(id) < 0).map((id) => ({ id: id, at: Date.now() }));
+  if (!gone.length && !add.length) return;
+  db.products = db.products.filter((p) => FOREIGN_PRODUCT_IDS.indexOf(p.id) < 0);
+  db.deletedProducts = (db.deletedProducts || []).concat(add);
+  save(true);
+}
+
 function init() {
   const had = load();
+  if (had) dropForeignProducts();
   if (APP_MODE === 'demo' && !had) { db = demoSeed(); save(true); }
   if (APP_MODE === 'live' && !had) {
     const seeded = catalogProducts();
