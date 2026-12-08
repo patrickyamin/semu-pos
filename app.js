@@ -7,7 +7,7 @@ const SYNC_DEFAULTS = {
   url: 'https://delprygcvapmmgswxjos.supabase.co',
   key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRlbHByeWdjdmFwbW1nc3d4am9zIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk2MzczNDksImV4cCI6MjEwNTIxMzM0OX0.dK6OoZEA0eK1HSeH8geiZvj31IEWtgg2ePjXV8uAI3U'
 };
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 // Buy 3 get 1 free on 50ml bottles, any mix of scents. Toggle in Settings > Selling.
 // Two promos, one per sale (the POS picks whichever saves the customer more). Only 50ml and the Discovery Set count as "buy".
 // Each scent is one product with a 50ml and a 10ml size; the promos go by the size picked.
@@ -3679,10 +3679,30 @@ function mergePreviewProducts() {
   if (changed) { invalidateStock(); save(true); }
 }
 
+// 1.3.1 restock: every size back to 50 in stock. Values are starting stock = 50 + pieces already sold
+// (from all synced sales), so every phone sets the same numbers.
+const STOCK_RESET = { id: 'restock-50-2026-12-08', stock: {"at-my-mercy-extrait-de-parfum-50ml|50ml": 117, "at-my-mercy-extrait-de-parfum-50ml|10ml": 50, "if-a-tree-falls-extrait-de-parfum-50ml|50ml": 87, "if-a-tree-falls-extrait-de-parfum-50ml|10ml": 50, "personal-space-extrait-de-parfum-50ml|50ml": 135, "personal-space-extrait-de-parfum-50ml|10ml": 50, "space-between-words-extrait-de-parfum-50ml|50ml": 142, "space-between-words-extrait-de-parfum-50ml|10ml": 50, "semu-first-collection-discovery-set|10ml": 82} };
+function applyStockReset() {
+  if (db.stockReset === STOCK_RESET.id) return;
+  const now = new Date().toISOString();
+  db.products.forEach((p) => {
+    let hit = false;
+    p.variants.forEach((v) => {
+      const want = STOCK_RESET.stock[p.id + '|' + (v.size || '')];
+      if (want != null && Number(v.stock) !== want) { v.stock = want; hit = true; }
+    });
+    if (hit) { p.dirty = true; p.updatedAt = now; }
+  });
+  db.stockReset = STOCK_RESET.id;
+  invalidateStock();
+  save(true);
+}
+
 function init() {
   const had = load();
   if (had) dropForeignProducts();
   if (had) mergePreviewProducts();
+  if (had) applyStockReset();
   if (APP_MODE === 'demo' && !had) { db = demoSeed(); save(true); }
   if (APP_MODE === 'live' && !had) {
     const seeded = catalogProducts();
